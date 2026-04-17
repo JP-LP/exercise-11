@@ -1,0 +1,217 @@
+---
+title: "exercise-11.git"
+output: html_document
+date: "2026-04-17"
+---
+
+
+Run exploratory multivariate regression to evaluate different models
+
+```{r cars}
+library(tidyverse)
+
+d <- read_tsv("https://raw.githubusercontent.com/difiore/ada-datasets/main/Mammal_lifehistories_v2.txt")
+head(d)
+```
+
+Exploratory data analysis with the dataset
+
+```{r pressure, echo=FALSE}
+library(skimr)
+skim(d)
+```
+how many varibales are categorical vs numerical?
+
+```{r}
+str(d)
+```
+
+The following variables are categorical: order, family, Genus, species
+And all the other variables are numerical: mass, gestation, weaning, wean mass, AFR, max.life, litter size, litters/year, refs
+
+## Step1 
+Replace all values of -999 with NA.
+code taken from (https://dplyr.tidyverse.org/reference/na_if.html)
+```{r}
+d1 <- d %>% mutate(across(where(is.numeric), ~na_if(., -999)))
+```
+
+## Step 2
+
+Drop litter size and refs
+Rename max.life(mo) to maxlife(mo)
+Rename the variable wean mass(g) to weanmass(g).
+```{r}
+d2 <- d1 %>% select(-c('litter size', refs)) %>% 
+  rename("maxlife(mo)" = "max. life(mo)") %>% 
+  rename("weanmass(g)" = "wean mass(g)")
+```
+
+## Step 3
+log transform all of other numerical variables
+```{r}
+d3 <- d2 %>% mutate(across(where(is.numeric), ~log(.x)))
+```
+
+## Step 4
+
+Regress the (now log transformed) age [gestation(mo), weaning(mo), AFR(mo) (i.e., age at first reproduction), and maxlife(mo) (i.e., maximum lifespan)] and mass [newborn(g) and weanmass(g)] variables on (now log transformed) overall body mass(g) and add the residuals to the dataframe as new variables [relGest, relWean, relAFR, relLife, relNewbornMass, and relWeaningMass].
+
+```{r}
+library(purrr)
+
+responses <- c("gestation(mo)", "weaning(mo)", "AFR(mo)", 
+               "maxlife(mo)", "newborn(g)", "weanmass(g)")
+
+#Extract residuals from linear model all at once
+model.residuals <- d3 %>%
+  mutate(across(responses,
+    ~ resid(lm(.x ~`mass(g)`, na.action = na.exclude)),
+    .names = "rel{.col}"))
+```
+
+
+## Step 5
+Plot residuals of max lifespan (relLife) in relation to Order. Which mammalian orders have the highest residual lifespan?
+```{r}
+ggplot(data = model.residuals, aes(x = order, y =`relmaxlife(mo)`))+
+  geom_violin()+
+   theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))
+```
+The orders with the greatest residual life span are: primates, followed by Rodentia and Xenarthra.
+
+Plot residuals of newborn mass (relNewbornMass) in relation to Order. Which mammalian orders have the have highest residual newborn mass?
+
+```{r}
+ggplot(data = model.residuals, aes(x = order, y =`relnewborn(g)`))+
+  geom_violin()+
+   theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))
+```
+The orders with the highest residual newborn mass are: Rodentia followed by Cetacea and artilodactyla and Carnivora.
+
+Plot residuals of weaning mass (relWeaningMass) in relation to Order. Which mammalian orders have the have highest residual weaning mass?
+
+```{r}
+ggplot(data = model.residuals, aes(x = reorder(order,-`weanmass(g)`), y =`weanmass(g)`))+
+  geom_boxplot()+
+   theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))
+```
+
+The mammalian orders that have the have highest residual weaning mass are: Proboscidea, Perissodactyla, Cetacea and Sirenia
+
+## Step 6
+Run models and a model selection process to evaluate what (now log transformed) variables best predict each of the two response variables, maxlife(mo) and AFR(mo), from the set of the following predictors: gestation(mo), newborn(g), weaning(mo), weanmass(g), litters/year, and overall body mass(g).
+
+#### Backwards model selection for maxlife
+
+```{r}
+d.clean <- na.omit(d3)
+
+model0.maxlife <- lm(`maxlife(mo)` ~ `gestation(mo)` +  `newborn(g)` + `weaning(mo)` + `weanmass(g)` + `litters/year` + `mass(g)` , data = d.clean)
+
+summary(model0.maxlife)
+```
+drop1() will tell me which variables have a non-significant contribution to the explanatory power of the model. Thus, those variables that are not signic=ficant can be deleted.
+
+```{r}
+drop1(model0.maxlife, test = "F")
+```
+We will drop newborn(g) and weanmass(g) because they are not significant
+
+```{r}
+m1.maxlife <- update(model0.maxlife, . ~ . - `newborn(g)` - `weanmass(g)`)
+summary(m1.maxlife)
+```
+
+NOW all variables have a significant explanatory contribution to the model.
+The best model, thus, is: 
+
+maxlife ~ gestation + weaning + litters/years + mass
+
+IF WE COMPARE THIS RESULT TO THE AIC automatic model selection...
+
+```{r}
+library(MuMIn)
+
+model0.maxlife <- lm(`maxlife(mo)` ~ `gestation(mo)` +  `newborn(g)` + `weaning(mo)` + `weanmass(g)` + `litters/year` + `mass(g)` , data = d.clean, na.action = "na.fail")
+
+mods.maxlife <- dredge(model0.maxlife, beta = "none", m.lim = c(0, 6))
+class(mods.maxlife)
+
+(mods.list <- get.models(mods.maxlife, subset = TRUE))
+coef(mods.maxlife)
+
+#Get table of results
+(mods.avg <- summary(model.avg(mods.maxlife,
+  subset = delta < 4, fit = TRUE
+)))
+
+(mods.avg <- summary(model.avg(mods.maxlife, subset = cumsum(weight) <= 0.95, fit = TRUE)))
+```
+
+Based on the AIC table, the best model is:
+
+Max life ~ `gestation(mo)` + `litters/year`+ `mass(g)`+`weaning(mo)` 
+
+THE EXACT SAME MODEL FOUND BY THE BACKWARD MODEL SELECTION::
+
+maxlife ~ gestation + weaning + litters/years + mass
+
+
+##### model selectioin for AFR(mo)
+Full model for AFR
+A model with all the potential explanatory variables
+```{r}
+model0.AFR <- lm(`AFR(mo)` ~ `gestation(mo)` +  `newborn(g)` + `weaning(mo)` + `weanmass(g)` + `litters/year` + `mass(g)` , data = d.clean)
+
+summary(model0.maxlife)
+```
+In addition to the summary:: drop1() will tell me which variables have a non-significant contribution to the explanatory power of the model. Thus, those variables that are not significant can be deleted.
+
+```{r}
+drop1(model0.AFR, test = "F")
+```
+three variables are not significat = aka, do not contribute enough to the explanatory power of the model.
+
+```{r}
+m1.AFR <- update(model0.AFR, . ~ . - `newborn(g)` - `weanmass(g)` -`mass(g)`)
+summary(m1.AFR)
+```
+
+```{r}
+drop1(m1.AFR, test = "F")
+```
+drop1() function indicated that all variables are significant. Therefore the best model should be: 
+
+AFR ~ gestation + weaning + litters/years
+
+NOW, LETS COMPARE THIS RESULTS WITH THE AUTOMATIC MODEL SELECTION BASED ON AICs
+Here, we need to change the “na.action” argument from the default of “na.omit” to “na.fail” to prevent dredge() from trying to fit submodels with different data sets than the global model if there are missing values.
+Alternatively, we could set that option globally for our R session before running the global model by using options(na.action = na.fail) and then omitting the na.action= argument from our call to lm().
+
+```{r}
+library(MuMIn)
+
+model0.AFR <- lm(`AFR(mo)` ~ `gestation(mo)` +  `newborn(g)` + `weaning(mo)` + `weanmass(g)` + `litters/year` + `mass(g)` , data = d.clean, na.action = "na.fail")
+
+mods.AFR <- dredge(model0.AFR, beta = "none", m.lim = c(0, 6)) #Limit for number of variables
+class(mods.AFR)
+
+(mods.list <- get.models(mods.AFR, subset = TRUE))
+coef(mods.AFR)
+
+#Get table of results
+(mods.avg <- summary(model.avg(mods.AFR,
+  subset = delta < 4, fit = TRUE)))
+
+(mods.avg <- summary(model.avg(mods.maxlife, subset = cumsum(weight) <= 0.95, fit = TRUE)))
+```
+Four models have  have AIC values of ~ 321. However one of those models only have three predictor variables, while the other ones have 4 explanatory variables.
+
+Therefore, the less complex the model, the better. So, the best model is:
+
+AFR ~ gestation + litters/years +  , 
+which is the excat same model found with the backward selection process::
+
+AFR ~ gestation + weaning + litters/years + weaning
+
